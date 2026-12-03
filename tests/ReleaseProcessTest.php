@@ -109,13 +109,14 @@ final class ReleaseProcessTest extends TestCase
         self::assertStringNotContainsString('composer.json', $spc);
     }
 
-    public function testReleaseVerifyChecksTagNotesRunAndRegistry(): void
+    public function testReleaseVerifyChecksTagNotesAndRegistry(): void
     {
         $verify = self::recipe('release_verify_checks');
 
         self::assertStringContainsString('git ls-remote --exit-code --tags origin "refs/tags/${ONDEWO_SIP_VERSION}"', $verify);
         self::assertStringContainsString('release view "${ONDEWO_SIP_VERSION}"', $verify);
-        self::assertStringContainsString('--workflow release.yml --branch "${ONDEWO_SIP_VERSION}"', $verify);
+        // No GitHub workflow takes part in a release, so none is waited for.
+        self::assertStringNotContainsString('run list', $verify);
         self::assertStringContainsString('${PACKAGIST_P2_URL}', $verify);
         self::assertStringContainsString('${VERIFY_ATTEMPTS}', $verify);
     }

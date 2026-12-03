@@ -1,8 +1,8 @@
 name: ci
 
-# `branches: ['**']` is NOT decoration: a bare `push:` also matches a TAG push, so every
-# release tag used to run this whole workflow a second time alongside release.yml. Branch
-# pushes and pull requests are what this gate is for; the tagged tree is release.yml's job.
+# `branches: ['**']` is NOT decoration: a bare `push:` also matches the TAG a release pushes, whose
+# tree `make release` has already tested on the releasing machine. Branch pushes and pull requests
+# are what this gate is for.
 on:
   push:
     branches: ['**']
@@ -10,7 +10,8 @@ on:
   workflow_dispatch:
 
 # Nothing here writes to the repository - it only builds and tests the checkout - so drop the
-# default read-write GITHUB_TOKEN down to read. release.yml declares its own.
+# default read-write GITHUB_TOKEN down to read. No workflow of this repository releases anything or
+# uses a repository secret: releases run only through `make ondewo_release`.
 permissions:
   contents: read
 

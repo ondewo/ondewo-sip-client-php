@@ -461,7 +461,12 @@ descriptor initialised by `GeneratedCodeTest`.
 
 `ONDEWO_SIP_VERSION` at the top of the `Makefile` is the single source of truth and **must match
 the ONDEWO SIP API in major and minor version**. `make update_composer_version` (part of `make build`)
-propagates it into `composer.json`; never edit that field by hand.
+propagates it into `composer.json` and `make update_readme_version` (part of `make build` too) into the install
+snippets above, together with the compiler pin in the repository tree; never edit either by hand.
+
+A release runs **entirely on the releasing machine**, from `make ondewo_release`. GitHub Actions only runs the
+tests: no workflow builds, publishes or releases anything, and no credential is stored in GitHub. The
+credentials exist only in the `ondewo-devops-accounts` repository.
 
 ```bash
 # bump ONDEWO_SIP_VERSION and the submodule pins, add a RELEASE.md entry, then:
@@ -475,14 +480,14 @@ make ondewo_release
 | 1 | `spc` | none — fails if `release/<V>` or tag `<V>` exists locally or on origin (`git ls-remote --exit-code`, exact refs), or Packagist already serves `<V>` |
 | 2 | `ondewo_release` | clones `ondewo-devops-accounts` into a private `mktemp -d` directory **outside** the repository, reads the three credentials, and **deletes the clone before the release starts** (a trap deletes it on any failure too). With `DEVOPS_ACCOUNT_DIR=<dir>` (ondewo-sip-api's driver passes its single clone) nothing is cloned or deleted |
 | 3 | `release_preflight` | none — host tools; no devops clone inside the repository; `spc`; a non-empty `RELEASE.md` entry under exactly `## Release ONDEWO SIP PHP Client <V>`; GitHub accepts `GITHUB_GH_TOKEN` and it may push here; Packagist accepts `PACKAGIST_USERNAME`/`PACKAGIST_API_TOKEN` and that account maintains the package (see below) |
-| 4 | `build` | submodules at their pins → compiler image → stubs → `composer.json` version |
+| 4 | `build` | submodules at their pins → compiler image → stubs → `composer.json` version and README install snippets |
 | 5 | `precommit_hooks_run_all_files` | none on success; a failing hook stops the release |
 | 6 | `install_dependencies install_dev_tools test` | the **full** suite: `composer validate`, the packaging dry run, `php -l`, `check_build` (incl. the rpc drift check) and PHPUnit with the coverage gate |
 | 7 | `git commit` | the local `PREPARING FOR RELEASE <V>` commit (a failing commit stops the release) |
 | 8 | `git push`, `create_release_branch`, `create_release_tag` | Packagist serves the **tag**, so it has to exist before the publish step |
-| 9 | `publish` | the Packagist update ping (`release.yml` pings again after re-testing the tag) |
+| 9 | `publish` | the Packagist update ping |
 | 10 | `push_to_gh` | the GitHub release, notes sliced out of `RELEASE.md` (refuses empty notes) |
-| 11 | `release_verify` | none — the tag is on origin, the GitHub release has a non-empty body, the tag's `release.yml` run succeeded, and `https://repo.packagist.org/p2/ondewo/sip-client-php.json` lists `<V>`; polled `VERIFY_ATTEMPTS` (20) × `VERIFY_INTERVAL_S` (30 s) |
+| 11 | `release_verify` | none — the tag is on origin, the GitHub release has a non-empty body, and `https://repo.packagist.org/p2/ondewo/sip-client-php.json` lists `<V>`; polled `VERIFY_ATTEMPTS` (20) × `VERIFY_INTERVAL_S` (30 s) |
 
 `make -n ondewo_release` and `make -n release` print this plan without cloning or pushing anything.
 `release_preflight` and `release_verify` can be run on their own at any time; both only read. Run standalone
@@ -526,34 +531,23 @@ environment), then pings the API and fails on anything but an HTTP 200/202 carry
 It is wired into `make release`, so a normal `make ondewo_release` needs no extra step — and `make
 release_verify` then waits until Packagist's p2 metadata actually lists the version.
 
-### One-time setup (a human, once per package)
-
-None of the automation can do these; they need a browser and ownership of the ONDEWO organisation.
-
-1. **Submit the package once.** Log in to [packagist.org](https://packagist.org/) with the ONDEWO account and
-   use *Submit* with the repository URL `https://github.com/ondewo/ondewo-sip-client-php`. Packagist reads
-   `composer.json` and claims the vendor namespace `ondewo/` for that account. Until this is done the update
-   API answers **404** for the package and `make publish` fails — deliberately.
-2. **Install the GitHub service hook** (optional but recommended) so a tag push updates Packagist even when a
-   release is made by hand: on Packagist the package page offers the hook URL and token, or use GitHub
-   *Settings → Webhooks* with payload URL `https://packagist.org/api/github?username=<PACKAGIST_USERNAME>`,
-   content type `application/json`, secret = the Packagist API token, event *Just the push event*. The hook
-   and `make publish` do the same job; having both is harmless, having neither means a release is only visible
-   after Packagist's own crawl.
-3. **Store the credentials** — see the table below.
+The package was submitted to Packagist once, by hand, before 5.4.0, from the ONDEWO account that owns the `ondewo/`
+vendor namespace. The update API answers **404** for a package that was never submitted, so this would
+only have to be repeated for a new package name. No GitHub webhook and no repository secret are needed:
+`make publish` is the only ping.
 
 ### Credentials
 
 | Name | What it is | Where it lives |
 | --- | --- | --- |
-| `PACKAGIST_USERNAME` | the Packagist login name that owns the `ondewo/` vendor namespace | `ondewo-devops-accounts` → `account_packagist.env`, and the GitHub repository secret of the same name |
-| `PACKAGIST_API_TOKEN` | that account's API token, from [packagist.org/profile](https://packagist.org/profile/) → *Show API token* | `ondewo-devops-accounts` → `account_packagist.env`, and the GitHub repository secret of the same name |
+| `PACKAGIST_USERNAME` | the Packagist login name that owns the `ondewo/` vendor namespace | `ondewo-devops-accounts` → `account_packagist.env` |
+| `PACKAGIST_API_TOKEN` | that account's API token, from [packagist.org/profile](https://packagist.org/profile/) → *Show API token* | `ondewo-devops-accounts` → `account_packagist.env` |
 | `GITHUB_GH_TOKEN` | the token `gh release create` authenticates with | `ondewo-devops-accounts` → `account_github.env` (already in use) |
 
 All three are only ever supplied at runtime, through the environment — `make ondewo_release` reads them out of
-the devops-accounts clone (and deletes the clone before the release starts), the release workflow out of
-GitHub secrets. Every recipe that carries one is `@`-prefixed so it never reaches a build log, and
-`make TEST` prints `<set>` / `<unset>` rather than the value.
+the devops-accounts clone (and deletes the clone before the release starts). They live nowhere else — not in
+this repository and not in GitHub. Every recipe that carries one is `@`-prefixed so it never reaches a build
+log, and `make TEST` prints `<set>` / `<unset>` rather than the value.
 
 ### What is verified without credentials
 
@@ -566,13 +560,6 @@ GitHub secrets. Every recipe that carries one is `@`-prefixed so it never reache
 | `composer_validate_strict` | any *new* strict-mode warning — the three deliberate ones (the `version` field and the two exact `google/protobuf` / `grpc/grpc` pins) are enumerated in the `Makefile` and allowed, everything else fails |
 | `check_version_agreement` | `ONDEWO_SIP_VERSION`, `composer.json`'s `name` and `version`, the `RELEASE.md` entry and — on a tag — the tag name drifting apart. A tag that disagrees with the `version` field makes Packagist publish the tree under a version nobody tagged |
 | `check_packagist_payload` | the update request pointing at the wrong repository — the API identifies the package by its VCS url, not by its composer name |
-
-`.github/workflows/release.yml` runs on a `X.Y.Z` tag push and does the same checks plus the full test suite
-before it pings the API. If either `PACKAGIST_*` repository secret is missing, the run does **not** go red:
-the tag is still tested, the ping is skipped, and the run ends with a `::warning::` and a job-summary section
-naming the missing secret. The ping `make release` sent with the devops-accounts credentials is the
-authoritative one, and `make release_verify` checks the outcome where it matters — Packagist's p2 metadata —
-so a missing secret only removes a redundant second ping. Never an unauthenticated request.
 
 See [RELEASE.md](RELEASE.md) for the release history and [CONTRIBUTING.md](CONTRIBUTING.md) for how to
 contribute.

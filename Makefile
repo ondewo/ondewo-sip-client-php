@@ -21,7 +21,9 @@
 #
 # Overriding variables: pass on the command line, e.g. `make build VERIFY_ATTEMPTS=40`, or set
 # them in the environment. Credentials (GITHUB_GH_TOKEN, PACKAGIST_USERNAME, PACKAGIST_API_TOKEN)
-# are only ever read at runtime from the ENVIRONMENT and must never be committed.
+# are only ever read at runtime from the ENVIRONMENT, which `make ondewo_release` fills from the
+# ondewo-devops-accounts repository. They are never committed and never stored in GitHub, and no
+# GitHub workflow releases anything: the whole release runs on the releasing machine.
 #
 # There is deliberately NO bare `export` at the top of this file. It used to push every variable,
 # credentials included, into every process a recipe starts - composer, phpunit, the pre-commit
@@ -42,8 +44,7 @@
 #     -> build -> pre-commit -> the full test suite -> local commit
 #     -> push, release branch, release tag (Packagist serves the TAG, so it has to exist first)
 #     -> publish (the Packagist update ping) -> GitHub release -> release_verify (read-only:
-#        tag on origin, non-empty GitHub release, the tag's release.yml run green, Packagist
-#        serves the version)
+#        tag on origin, non-empty GitHub release, Packagist serves the version)
 
 ########################################################
 # 		Variables
@@ -121,7 +122,8 @@ HOST_HAS_PHP:=$(shell command -v php >/dev/null 2>&1 && command -v composer >/de
 PHP_CMD=$(if ${HOST_HAS_PHP},php,${PHP_IN_DOCKER} php)
 COMPOSER_CMD=$(if ${HOST_HAS_PHP},composer,${PHP_IN_DOCKER} composer)
 
-# You need to setup an access token at https://github.com/settings/tokens - permissions are important
+# Loaded at runtime from ondewo-devops-accounts (account_github.env). It needs push access to this
+# repository, which release_preflight checks before anything is pushed.
 GITHUB_GH_TOKEN?=ENTER_YOUR_TOKEN_HERE
 
 # Terminate on the ***** separator that delimits release entries, NOT on /\*\*/ - that matched the
@@ -178,19 +180,19 @@ PRECOMMIT_CMD=$(if ${HOST_HAS_PRECOMMIT},pre-commit,${RELEASE_TOOLS_IN_DOCKER} p
 # the plan. Referenced through another variable, the line is only printed.
 SUBMAKE=$(MAKE)
 
-# release_verify polls: Packagist crawls asynchronously and its p2 metadata is CDN-cached, and the
-# tag's release.yml run takes minutes. 20 x 30 s = 10 minutes per check.
+# release_verify polls: Packagist crawls asynchronously and its p2 metadata is CDN-cached.
+# 20 x 30 s = 10 minutes.
 VERIFY_ATTEMPTS?=20
 VERIFY_INTERVAL_S?=30
 
 # ---------------- PACKAGIST ----------------
 # Packagist has NO upload endpoint. It serves the tree of a git TAG of this very repository, so
 # "publishing" is the tag that `make create_release_tag` already pushes plus a ping that tells
-# Packagist to crawl it - `make publish`. The package itself has to be submitted ONCE by hand
-# before any of this works; see README "Publishing to Packagist".
+# Packagist to crawl it - `make publish`. The package was submitted to Packagist once, before 5.4.0
+# (the update API answers 404 for a package it does not know); no release step is manual.
 # Credentials: the Packagist login name and the token from https://packagist.org/profile/
 # ("Show API token"). Both are read at runtime from the ondewo-devops-accounts repo
-# (account_packagist.env) or from GitHub secrets - never committed.
+# (account_packagist.env) - never committed, never stored in GitHub.
 PACKAGIST_USERNAME?=ENTER_HERE_YOUR_PACKAGIST_USERNAME
 PACKAGIST_API_TOKEN?=ENTER_HERE_YOUR_PACKAGIST_API_TOKEN
 PACKAGIST_PACKAGE=ondewo/sip-client-php
@@ -211,10 +213,9 @@ PACKAGIST_REPOSITORY_URL=$(subst ",,$(GH_REPO))
 # real publish sends without holding a single secret.
 PACKAGIST_UPDATE_PAYLOAD={"repository":{"url":"$(PACKAGIST_REPOSITORY_URL)"}}
 
-# The release tag under verification. Left EMPTY locally, where `check_version_agreement` derives
-# it from HEAD instead (and finds none on an ordinary branch checkout); the release workflow sets
-# it to ${{ github.ref_name }}, which a tag-triggered run always has, so the tag/version agreement
-# can never be skipped there.
+# The release tag under verification. Left EMPTY, `check_version_agreement` derives it from HEAD
+# instead (only from a clean tree, and it finds none on an ordinary branch checkout); set it to check
+# the agreement against a given tag.
 RELEASE_TAG?=
 
 # `make` with no target prints the help listing.
@@ -263,7 +264,7 @@ TEST: ## Prints some important variables
 ########################################################
 #		Build
 
-build: checkout_defined_submodule_versions build_compiler generate_ondewo_protos update_composer_version ## Build the client: submodules -> compiler image -> stubs -> version bump
+build: checkout_defined_submodule_versions build_compiler generate_ondewo_protos update_composer_version update_readme_version ## Build the client: submodules -> compiler image -> stubs -> version bump
 	@echo "$(GREEN)[SUCCESS]$(NC) ondewo-sip-client-php ${ONDEWO_SIP_VERSION} built"
 
 build_compiler: ## Build the ondewo-php-proto-compiler docker image from the submodule, tagged with its version
@@ -312,6 +313,16 @@ generate_ondewo_protos: ## Generate the PHP gRPC client stubs from the .proto de
 update_composer_version: ## Set ONDEWO_SIP_VERSION as the `version` field of composer.json
 	@perl -i -pe 's/^(\s*"version":\s*")[0-9]+\.[0-9]+\.[0-9]+(")/$${1}${ONDEWO_SIP_VERSION}$${2}/' composer.json
 	@echo "$(GREEN)[SUCCESS]$(NC) composer.json version set to ${ONDEWO_SIP_VERSION}"
+
+# The README's `composer require ondewo/sip-client-php:^X.Y` and `"ondewo/sip-client-php": "^X.Y"`
+# snippets name the minor series of ONDEWO_SIP_VERSION, and its repository tree names the compiler
+# pin. ondewo-sip-api's release driver rewrites only this Makefile's version and pin lines, so without
+# this the published README would keep recommending the previous minor and citing the previous compiler.
+README_MINOR_SERIES=$(word 1,$(subst ., ,${ONDEWO_SIP_VERSION})).$(word 2,$(subst ., ,${ONDEWO_SIP_VERSION}))
+update_readme_version: ## Set the README's install snippets to the minor series of ONDEWO_SIP_VERSION and its tree to the compiler pin
+	@perl -i -pe 's/(ondewo\/sip-client-php(?::|":\s*")\^)\d+\.\d+/$${1}${README_MINOR_SERIES}/g' README.md
+	@perl -i -pe 's{(submodule: the compiler images, pinned to )\S+}{$${1}${ONDEWO_PROTO_COMPILER_GIT_BRANCH}}' README.md
+	@echo "$(GREEN)[SUCCESS]$(NC) README.md install snippets set to ^${README_MINOR_SERIES}, compiler pin to ${ONDEWO_PROTO_COMPILER_GIT_BRANCH}"
 
 php_toolchain: ## Build the pinned php/composer image - a no-op when the host has php and composer
 ifneq (${HOST_HAS_PHP},yes)
@@ -480,13 +491,12 @@ release: ## Automate the entire release process (preflight -> build -> tests -> 
 	$(WITHOUT_CREDENTIALS) git push
 	$(WITHOUT_CREDENTIALS) $(MAKE) create_release_branch
 	$(WITHOUT_CREDENTIALS) $(MAKE) create_release_tag
-# Tell Packagist to crawl the tag now (release.yml pings too, after re-testing the tag; the ping is
-# idempotent).
+# Tell Packagist to crawl the tag now.
 	$(MAKE) publish
 	$(MAKE) push_to_gh
-# Read-only: the tag is on origin, the GitHub release has notes, the tag's release.yml run is
-# green and Packagist SERVES the version. Exits non-zero otherwise - "Release Finished" is only
-# printed for a release somebody can actually `composer require`.
+# Read-only: the tag is on origin, the GitHub release has notes and Packagist SERVES the version.
+# Exits non-zero otherwise - "Release Finished" is only printed for a release somebody can actually
+# `composer require`.
 	$(MAKE) release_verify
 	@echo "$(GREEN)[SUCCESS]$(NC) Release Finished - ${PACKAGIST_PACKAGE} ${ONDEWO_SIP_VERSION} is on Packagist"
 
@@ -562,7 +572,7 @@ check_packagist_auth: check_packagist_credentials ## Read-only: fail unless Pack
 		|| { echo "$(RED)[ERROR]$(NC) the PACKAGIST_USERNAME account is not a maintainer of ${PACKAGIST_PACKAGE} - its ping would be refused"; exit 1; }
 	@echo "$(GREEN)[SUCCESS]$(NC) Packagist accepts the credentials and the account maintains ${PACKAGIST_PACKAGE}"
 
-release_verify: ## Read-only, after a release: fail unless the tag is on origin, the GitHub release has notes, the tag's release.yml run succeeded and Packagist serves the version
+release_verify: ## Read-only, after a release: fail unless the tag is on origin, the GitHub release has notes and Packagist serves the version
 	@$(LOAD_DEVOPS_CREDENTIALS); \
 	$(MAKE) --no-print-directory release_verify_checks
 
@@ -576,23 +586,6 @@ release_verify_checks: check_gh_credentials release_tools ## The checks of relea
 	if [ -z "`printf '%s' "$$body" | tr -d '[:space:]'`" ]; then \
 		echo "$(RED)[ERROR]$(NC) the GitHub release ${ONDEWO_SIP_VERSION} has an EMPTY body"; exit 1; fi
 	@echo "$(GREEN)[SUCCESS]$(NC) the GitHub release ${ONDEWO_SIP_VERSION} has release notes"
-# The run that release.yml starts for the tag re-tests the tagged tree and pings Packagist. It can
-# take a few seconds to be listed at all, and minutes to finish.
-	@i=0; while :; do \
-		i=$$((i + 1)); \
-		run=`GH_TOKEN="$${GITHUB_GH_TOKEN}" ${GH_CMD} run list --repo ${GH_REPO_SLUG} --workflow release.yml --branch "${ONDEWO_SIP_VERSION}" --event push --limit 1 \
-			--json databaseId,status,conclusion --jq '.[] | "\(.databaseId) \(.status) \(.conclusion)"'` \
-			|| { echo "$(RED)[ERROR]$(NC) gh run list failed"; exit 1; }; \
-		set -- $$run; \
-		if [ "$$2" = "completed" ]; then \
-			[ "$$3" = "success" ] && { echo "$(GREEN)[SUCCESS]$(NC) release.yml run $$1 for ${ONDEWO_SIP_VERSION} succeeded"; break; }; \
-			echo "$(RED)[ERROR]$(NC) release.yml run $$1 for ${ONDEWO_SIP_VERSION} ended '$$3' - https://github.com/${GH_REPO_SLUG}/actions/runs/$$1"; exit 1; \
-		fi; \
-		if [ $$i -ge ${VERIFY_ATTEMPTS} ]; then \
-			echo "$(RED)[ERROR]$(NC) release.yml for ${ONDEWO_SIP_VERSION} not finished after ${VERIFY_ATTEMPTS} x ${VERIFY_INTERVAL_S}s (run: $${1:-none listed}, status: $${2:-none})"; exit 1; fi; \
-		echo "$(BLUE)[INFO]$(NC) release.yml for ${ONDEWO_SIP_VERSION}: $${2:-not listed yet} - attempt $$i/${VERIFY_ATTEMPTS}, retrying in ${VERIFY_INTERVAL_S}s"; \
-		sleep ${VERIFY_INTERVAL_S}; \
-	done
 	@mkdir -p build
 	@i=0; while :; do \
 		i=$$((i + 1)); \
@@ -612,11 +605,12 @@ push_to_gh: build_gh_release ## Create the GitHub release
 	@echo "$(GREEN)[SUCCESS]$(NC) Released to GitHub"
 
 # Never prints the token, only whether it is usable. The EMPTY string has to be rejected next to
-# the placeholder: an unset GitHub secret and `make release GITHUB_GH_TOKEN=` both expand to it.
+# the placeholder: an empty `GITHUB_GH_TOKEN=` line in devops-accounts and `make release GITHUB_GH_TOKEN=`
+# both expand to it.
 # Whether GitHub ACCEPTS it is check_gh_push_permission's job (release_preflight runs both).
 check_gh_credentials: ## Fail unless GITHUB_GH_TOKEN is set
 	@if [ -z "$${GITHUB_GH_TOKEN}" ] || [ "$${GITHUB_GH_TOKEN}" = "ENTER_YOUR_TOKEN_HERE" ]; then \
-		echo "$(RED)[ERROR]$(NC) GITHUB_GH_TOKEN is not set - create one at https://github.com/settings/tokens (devops-accounts: account_github.env)"; exit 1; fi
+		echo "$(RED)[ERROR]$(NC) GITHUB_GH_TOKEN is not set - it comes from ondewo-devops-accounts (account_github.env)"; exit 1; fi
 	@echo "$(GREEN)[SUCCESS]$(NC) GITHUB_GH_TOKEN is set"
 
 # `gh release create -n ""` succeeds and publishes an EMPTY release, so a forgotten RELEASE.md
@@ -702,6 +696,9 @@ composer_validate_strict: php_toolchain ## Run `composer validate --strict` and 
 # fleet requires, and it also refuses a version with no RELEASE.md entry, because
 # CURRENT_RELEASE_NOTES would then slice out nothing and `gh release create` would ship empty
 # notes without complaining.
+# Without RELEASE_TAG the tag is read off HEAD, and only from a CLEAN tree: HEAD's tag describes HEAD's tree, and
+# once the release driver has rewritten the version the tag on HEAD is the PREVIOUS release, which refused every
+# next release (csi-client-php 5.7.0: "git tag '5.6.2' does not match ONDEWO_CSI_VERSION '5.7.0'").
 check_version_agreement: php_toolchain ## Fail unless ONDEWO_SIP_VERSION, composer.json, RELEASE.md and (when HEAD is a tag) the git tag all agree
 	@name=`${PHP_CMD} -r 'echo json_decode(file_get_contents("composer.json"), true)["name"] ?? "";'`; \
 	version=`${PHP_CMD} -r 'echo json_decode(file_get_contents("composer.json"), true)["version"] ?? "";'`; \
@@ -712,7 +709,7 @@ check_version_agreement: php_toolchain ## Fail unless ONDEWO_SIP_VERSION, compos
 	grep -qE '^#+ Release ONDEWO SIP PHP Client $(subst .,\.,${ONDEWO_SIP_VERSION})$$' RELEASE.md \
 		|| { echo "$(RED)[ERROR]$(NC) RELEASE.md has no '## Release ONDEWO SIP PHP Client ${ONDEWO_SIP_VERSION}' entry - the GitHub release would ship empty notes"; exit 1; }; \
 	tag="${RELEASE_TAG}"; \
-	[ -n "$$tag" ] || tag=`git describe --exact-match --tags HEAD 2>/dev/null || true`; \
+	[ -n "$$tag" ] || ! git diff --quiet HEAD -- 2>/dev/null || tag=`git describe --exact-match --tags HEAD 2>/dev/null || true`; \
 	if [ -z "$$tag" ]; then \
 		echo "$(BLUE)[INFO]$(NC) HEAD is not a release tag - tag agreement not applicable (set RELEASE_TAG to force the check)"; \
 	elif [ "$$tag" != "${ONDEWO_SIP_VERSION}" ]; then \
@@ -738,14 +735,14 @@ check_packagist_payload: php_toolchain ## Fail unless the Packagist update paylo
 	@echo "$(GREEN)[SUCCESS]$(NC) Packagist update payload points at ${PACKAGIST_REPOSITORY_URL}"
 
 # Never prints either credential, only whether it is usable. Both the placeholder AND the empty
-# string have to be rejected: an unset GitHub secret expands to the EMPTY string, so a check that
-# only looked for the placeholder would let the release workflow post an unauthenticated ping and
-# report success for a package that was never crawled.
+# string have to be rejected: a devops-accounts file without the line leaves the placeholder, an
+# empty `NAME=` line expands to the EMPTY string, and either would post an unauthenticated ping
+# after the tag has already been pushed.
 check_packagist_credentials: ## Fail unless PACKAGIST_USERNAME and PACKAGIST_API_TOKEN are set
 	@if [ -z "$${PACKAGIST_USERNAME}" ] || [ "$${PACKAGIST_USERNAME}" = "ENTER_HERE_YOUR_PACKAGIST_USERNAME" ]; then \
-		echo "$(RED)[ERROR]$(NC) PACKAGIST_USERNAME is not set - it is the Packagist login name (devops-accounts: account_packagist.env, CI: the PACKAGIST_USERNAME secret)"; exit 1; fi
+		echo "$(RED)[ERROR]$(NC) PACKAGIST_USERNAME is not set - it is the Packagist login name (ondewo-devops-accounts: account_packagist.env)"; exit 1; fi
 	@if [ -z "$${PACKAGIST_API_TOKEN}" ] || [ "$${PACKAGIST_API_TOKEN}" = "ENTER_HERE_YOUR_PACKAGIST_API_TOKEN" ]; then \
-		echo "$(RED)[ERROR]$(NC) PACKAGIST_API_TOKEN is not set - create one at https://packagist.org/profile/ 'Show API token' (devops-accounts: account_packagist.env, CI: the PACKAGIST_API_TOKEN secret)"; exit 1; fi
+		echo "$(RED)[ERROR]$(NC) PACKAGIST_API_TOKEN is not set - create one at https://packagist.org/profile/ 'Show API token' (ondewo-devops-accounts: account_packagist.env)"; exit 1; fi
 	@echo "$(GREEN)[SUCCESS]$(NC) Packagist credentials are set"
 
 # Prefixed with @ so neither credential reaches the build log, and written against the shell

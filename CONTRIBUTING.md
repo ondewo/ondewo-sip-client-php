@@ -83,7 +83,8 @@ for you. Writing it by hand produces a duplicated prefix.
 
 ## Releasing
 
-Releases are cut from the `Makefile`, never by hand: bump `ONDEWO_SIP_VERSION` (it must match the
+Releases are cut from the `Makefile` on the releasing machine, never by hand and never by CI — GitHub Actions
+only runs the tests, and no credential is stored in GitHub. Bump `ONDEWO_SIP_VERSION` (it must match the
 ONDEWO SIP API in major and minor version), add a `RELEASE.md` entry under a
 `## Release ONDEWO SIP PHP Client <version>` heading followed by the `*****` separator the release
 notes are sliced on, then run `make ondewo_release`. See the release section of the [README](README.md).
