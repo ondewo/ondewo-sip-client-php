@@ -137,7 +137,7 @@ CURRENT_RELEASE_NOTES=`cat RELEASE.md \
 GH_REPO="https://github.com/ondewo/ondewo-sip-client-php"
 GH_REPO_SLUG=ondewo/ondewo-sip-client-php
 DEVOPS_ACCOUNT_GIT=ondewo-devops-accounts
-DEVOPS_ACCOUNT_REPO=git@bitbucket.org:ondewo/${DEVOPS_ACCOUNT_GIT}.git
+DEVOPS_ACCOUNT_REPO=git@ssh.bitbucket.org:ondewo/${DEVOPS_ACCOUNT_GIT}.git
 # EMPTY by default: `make ondewo_release` then clones devops-accounts into a private `mktemp -d`
 # directory OUTSIDE this repository and deletes it again right after reading the credentials. Set it
 # (ondewo-sip-api's release driver does, to its single clone) and that directory is used as is:
